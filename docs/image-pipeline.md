@@ -26,7 +26,7 @@ a scene as much as for a cut-out (`cutout` decides promotion, below).
 `status`, `download`. It bills the same tokens at half the price ($15 per 1M
 image output tokens against $30). `sync` is for when somebody asks for it. A
 batch has a 24-hour window: one-image batches on 2026-12-25 took from 13
-seconds to more than 15 minutes, so a slow one is not a failed one.
+seconds to 22 minutes, so a slow one is not a failed one.
 `scripts/generate-mockups.mjs` and the explainers' script take the same
 commands. Only Studio's runtime does not batch, because a person is waiting
 for the picture.
@@ -39,11 +39,10 @@ over the images it finished, and `status` prints why a refused one was
 refused.
 
 2.6 launched without Batch: on 2026-11-05 a batch naming either model failed
-validation with `model_not_found`. On 2026-12-25 `gpt-image-2.6-flare`
-batches completed for both `/v1/images/generations` and `/v1/images/edits`,
-with the transparent background and the token count of a synchronous request
-(a `gpt-image-2.6-sunburst` one passed validation and was still running). The
-pricing page lists the Batch rate for both models; that day the Batch guide
+validation with `model_not_found`. On 2026-12-25 batches completed on both
+models for `/v1/images/generations`, and on `gpt-image-2.6-flare` for
+`/v1/images/edits`, with the transparent background and the token count of a
+synchronous request. The pricing page lists the Batch rate for both models; that day the Batch guide
 still named only 2.5, and flare's model page still said "Not supported".
 
 Two other things changed with 2.6, both measured on 2026-11-05:
