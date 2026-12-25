@@ -8,11 +8,8 @@
  * are resolved per prompt (prompt -> set -> project -> defaults); the CLI flags are
  * overrides, not defaults.
  *
- * GPT Image 2.6 is not offered through the Batch API, so with it `sync` is the command
- * and `submit` refuses (see supportsBatch). For a model Batch does take (~50% cheaper),
- * prompts are chunked into --batch-size jobs and every output file is parsed as a
- * STREAM, never buffered whole: images come back as inline base64 (~3.6 MB each), so a
- * 1000-image batch would build a ~3.6 GB string and blow V8's ~512 MB cap.
+ * Generate through the Batch API (submit, status, download; half the price) unless
+ * told otherwise; `sync` is the exception. The batch steps are scripts/lib/openai-batch.mjs.
  *
  * Usage:
  *   OPENAI_API_KEY=sk-... node scripts/generate-images.mjs <command> [options]
@@ -20,10 +17,10 @@
  * Commands:
  *   dry-run    print the rendered prompts, targets and projected cost; no API calls
  *   submit     upload the JSONL batches and create them; prints the ids
- *              (refused for a model the Batch API does not take, such as gpt-image-2.6-*)
  *   status     show batch status (--batch <id>, or every batch last submitted)
  *   download   download completed batches' images into --out
- *   sync       generate immediately, one request per prompt (bounded concurrency)
+ *   sync       generate immediately at twice the price, one request per prompt
+ *              (bounded concurrency); only when asked for
  *
  * Options:
  *   --project <id>       Only this project
@@ -37,19 +34,22 @@
  *   --batch-size <n>     Prompts per batch job (default: 100)
  *   --batch <id>         Target batch id for status / download
  *   --concurrency <n>    `sync` parallel requests (default: 3)
- *   --force              Overwrite existing images (default: skip present)
+ *   --force              Overwrite existing images (default: skip present); a batch
+ *                        submitted with it overwrites when it is downloaded
  *   -h, --help           Show this help
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  api, decodeImage, downloadBatches, notYetGenerated, printBatchStatus, requireKey, submitBatches,
+} from "./lib/openai-batch.mjs";
 import { loadPromptData, selectPrompts } from "./lib/prompts.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DATA_FILE = join(ROOT, "data", "image-prompts.json");
-const API_BASE = "https://api.openai.com/v1";
 // Not interchangeable: the Batch API's JSONL and create call want the absolute
-// path, while api() prepends API_BASE (already ending in /v1).
+// path, while api() prepends the base URL (already ending in /v1).
 const IMAGES_ENDPOINT = "/v1/images/generations";
 const IMAGES_PATH = "/images/generations";
 
@@ -94,19 +94,11 @@ function printHelp() {
   console.log(src.slice(src.indexOf("/**"), src.indexOf("*/") + 2).replace(/^\/\*\*?|\*\/$|^ \* ?/gm, "").trim());
 }
 
-// -- Batch support -----------------------------------------------------------
-// On 2026-11-05 a batch naming gpt-image-2.6-flare or gpt-image-2.6-sunburst failed
-// validation with `model_not_found` ("not supported by the Batch API"), while the same
-// request on gpt-image-2.5-flare ran; the pricing page lists no Batch rate for 2.6.
-// Batch only refuses a model after the file is uploaded and the job created, so this is
-// checked before anything is sent. Narrow it if a later 2.6 joins the Batch API.
-const NO_BATCH_MODELS = /^gpt-image-2\.6(?:-|$)/;
-export const supportsBatch = (model) => !NO_BATCH_MODELS.test(model);
-
 // -- Cost estimation ---------------------------------------------------------
 // Image output tokens per request. gpt-image-2.6-* bills about four times the models
 // before it at `low`, measured on gpt-image-2.6-flare on 2026-11-05; only `low` is
-// measured, the tier everything ships at.
+// measured, the tier everything ships at. A batch bills the same tokens (2026-12-25).
+const GPT_IMAGE_2_6 = /^gpt-image-2\.6(?:-|$)/;
 const COST_TOKENS_2_6 = { "1024x1024/low": 824, "1536x1024/low": 664, "1024x1536/low": 664 };
 // Measured against gpt-image-2 on 2026-07-28. 1024x1536 is assumed equal to
 // 1536x1024 (same pixel count).
@@ -121,7 +113,7 @@ const sizeOf = (e, opts) => opts.size || e.size;
 const qualityOf = (e, opts) => opts.quality || e.quality;
 
 function describeCost(entries, opts, mode, model) {
-  const table = NO_BATCH_MODELS.test(model) ? COST_TOKENS_2_6 : COST_TOKENS;
+  const table = GPT_IMAGE_2_6.test(model) ? COST_TOKENS_2_6 : COST_TOKENS;
   let tokens = 0;
   for (const e of entries) {
     const t = table[`${sizeOf(e, opts)}/${qualityOf(e, opts)}`];
@@ -145,67 +137,12 @@ function requestBody(e, opts, model) {
   return body;
 }
 
-// -- OpenAI helpers ----------------------------------------------------------
-function requireKey() {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) { console.error("OPENAI_API_KEY is not set."); process.exit(1); }
-  return key;
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
-
-/**
- * One OpenAI API call. `retries` is opted into per call site: re-sending a
- * batch create or a generation would double the bill, so only idempotent GETs
- * pass one.
- */
-async function api(path, { method = "GET", key, json, form, retries = 0 } = {}) {
-  const headers = { Authorization: `Bearer ${key}` };
-  let body;
-  if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
-  else if (form !== undefined) body = form; // fetch sets the multipart boundary
-
-  for (let attempt = 0; ; attempt++) {
-    let res, networkErr;
-    try { res = await fetch(`${API_BASE}${path}`, { method, headers, body }); }
-    catch (err) { networkErr = err; } // DNS, TLS, socket reset - retryable like a 5xx
-    if (res?.ok) return res;
-
-    const transient = networkErr !== undefined || RETRY_STATUS.has(res?.status);
-    if (!transient || attempt >= retries) {
-      if (networkErr) throw networkErr;
-      const detail = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status} ${res.statusText}${detail ? ` - ${detail}` : ""}`);
-    }
-    const waitMs = Math.min(32_000, 2_000 * 2 ** attempt);
-    console.error(`  ... ${method} ${path} failed; retry ${attempt + 1}/${retries} in ${waitMs / 1000}s`);
-    await sleep(waitMs);
-  }
-}
-
-const BATCH_STATE_FILE = (out) => join(out, "last-batch.json");
-
-function chunk(entries, size) {
-  const out = [];
-  for (let i = 0; i < entries.length; i += size) out.push(entries.slice(i, i + size));
-  return out;
-}
-
-function decodeImage(respBody) {
-  const b64 = respBody?.data?.[0]?.b64_json;
-  if (!b64) throw new Error("response contained no image data (b64_json)");
-  return Buffer.from(b64, "base64");
-}
-
 // -- Commands ----------------------------------------------------------------
 function cmdDryRun(entries, opts, model) {
   const ext = outputExt(opts);
-  const batched = supportsBatch(model);
-  const jobs = batched ? `${chunk(entries, opts.batchSize).length} batch job(s)` : "sync only (no Batch API)";
   console.log(
-    `[dry-run] ${entries.length} prompt(s) · model ${model} · ${jobs}\n` +
-      `          ${describeCost(entries, opts, batched ? "batch" : "sync", model)}\n`,
+    `[dry-run] ${entries.length} prompt(s) · model ${model} · ${Math.ceil(entries.length / opts.batchSize)} batch job(s)\n` +
+      `          ${describeCost(entries, opts, "batch", model)}\n`,
   );
   for (const e of entries) {
     console.log(
@@ -217,145 +154,22 @@ function cmdDryRun(entries, opts, model) {
   }
 }
 
-async function submitChunk(entries, opts, model, key, label) {
-  const jsonl = entries
-    .map((e) => JSON.stringify({
-      custom_id: e.id, method: "POST", url: IMAGES_ENDPOINT, body: requestBody(e, opts, model),
-    }))
-    .join("\n");
-
-  const form = new FormData();
-  form.append("purpose", "batch");
-  form.append("file", new Blob([jsonl], { type: "application/jsonl" }), "image-batch.jsonl");
-  const file = await (await api("/files", { method: "POST", key, form })).json();
-
-  const batch = await (await api("/batches", {
-    method: "POST", key,
-    json: { input_file_id: file.id, endpoint: IMAGES_ENDPOINT, completion_window: "24h" },
-  })).json();
-  console.log(`  ${label} -> batch ${batch.id} (${entries.length} requests, ${batch.status})`);
-  return batch;
-}
-
-function saveBatchState(opts, model, batches, total) {
-  mkdirSync(opts.out, { recursive: true });
-  writeFileSync(
-    BATCH_STATE_FILE(opts.out),
-    JSON.stringify({ model, count: total, batchIds: batches.map((b) => b.id) }, null, 2),
-  );
-}
-
 async function cmdSubmit(entries, opts, model, key) {
-  const chunks = chunk(entries, opts.batchSize);
-  console.log(`Submitting ${entries.length} prompt(s) across ${chunks.length} batch job(s)...`);
-  const batches = [];
-  for (const [i, c] of chunks.entries()) {
-    batches.push(await submitChunk(c, opts, model, key, `[${i + 1}/${chunks.length}]`));
-    saveBatchState(opts, model, batches, entries.length);
-  }
+  await submitBatches(
+    entries.map((e) => ({ id: e.id, body: requestBody(e, opts, model) })),
+    { endpoint: IMAGES_ENDPOINT, model, out: opts.out, batchSize: opts.batchSize, force: opts.force, key },
+  );
   console.log(`\nTrack with:  node scripts/generate-images.mjs status --out ${opts.out}`);
-}
-
-function resolveBatchIds(opts) {
-  if (opts.batch) return [opts.batch];
-  const stateFile = BATCH_STATE_FILE(opts.out);
-  if (existsSync(stateFile)) {
-    const ids = JSON.parse(readFileSync(stateFile, "utf8")).batchIds || [];
-    if (ids.length) return ids;
-  }
-  console.error("No --batch id given and no last-batch.json in --out.");
-  process.exit(1);
-}
-
-// Polled for the life of a run; one transient 5xx must not end it.
-const retrieveBatch = async (id, key) => (await api(`/batches/${id}`, { key, retries: 5 })).json();
-
-async function cmdStatus(opts, key) {
-  for (const id of resolveBatchIds(opts)) {
-    const b = await retrieveBatch(id, key);
-    const c = b.request_counts || {};
-    console.log(`Batch ${b.id}: ${b.status} · ${c.completed ?? 0}/${c.total ?? "?"} done, ${c.failed ?? 0} failed`);
-  }
-}
-
-/**
- * Yield an output file's JSONL rows one line at a time. Batch image output embeds
- * each PNG as base64, so these files run to gigabytes; res.text() would exceed
- * V8's ~512 MB max string length.
- */
-async function* streamFileLines(fileId, key) {
-  const res = await api(`/files/${fileId}/content`, { key, retries: 5 });
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let nl;
-    while ((nl = buf.indexOf("\n")) !== -1) {
-      const line = buf.slice(0, nl);
-      buf = buf.slice(nl + 1);
-      if (line.trim()) yield line;
-    }
-  }
-  buf += decoder.decode();
-  if (buf.trim()) yield buf;
-}
-
-async function downloadBatch(b, opts, key) {
-  if (b.status !== "completed") { console.error(`  ! batch ${b.id} is ${b.status}, skipping`); return { ok: 0, failed: 0 }; }
-  if (b.error_file_id) {
-    for await (const line of streamFileLines(b.error_file_id, key)) {
-      const row = JSON.parse(line);
-      console.error(`  ! ${row.custom_id}: ${row.response?.body?.error?.message || "request errored"}`);
-    }
-  }
-  if (!b.output_file_id) { console.error(`  ! batch ${b.id} has no output file`); return { ok: 0, failed: 0 }; }
-
-  const ext = outputExt(opts);
-  let ok = 0, failed = 0;
-  for await (const line of streamFileLines(b.output_file_id, key)) {
-    const row = JSON.parse(line);
-    if (row.error || row.response?.status_code !== 200) {
-      failed++;
-      console.error(`  failed ${row.custom_id}: ${row.error?.message || row.response?.body?.error?.message || "unknown error"}`);
-      continue;
-    }
-    const dest = join(opts.out, `${row.custom_id}.${ext}`);
-    if (!opts.force && existsSync(dest)) { console.log(`  - skip ${row.custom_id} (exists; use --force)`); continue; }
-    try {
-      writeFileSync(dest, decodeImage(row.response.body));
-      ok++; console.log(`  ok ${row.custom_id}.${ext}`);
-    } catch (err) { failed++; console.error(`  failed ${row.custom_id}: ${err.message}`); }
-  }
-  return { ok, failed };
-}
-
-async function cmdDownload(opts, key) {
-  mkdirSync(opts.out, { recursive: true });
-  const batches = await Promise.all(resolveBatchIds(opts).map((id) => retrieveBatch(id, key)));
-  let ok = 0, failed = 0;
-  for (const b of batches) { const r = await downloadBatch(b, opts, key); ok += r.ok; failed += r.failed; }
-  console.log(`\nDone: ${ok} written, ${failed} failed. Output in ${opts.out}`);
-  if (failed) process.exitCode = 1;
 }
 
 async function cmdSync(entries, opts, model, key) {
   mkdirSync(opts.out, { recursive: true });
   const ext = outputExt(opts);
-  const todo = entries.filter((e) => {
-    if (!opts.force && existsSync(join(opts.out, `${e.id}.${ext}`))) {
-      console.log(`  - skip ${e.id} (exists; use --force)`); return false;
-    }
-    return true;
-  });
-  if (!todo.length) return console.log("Nothing to generate.");
 
   let i = 0, ok = 0, failed = 0;
   async function worker() {
-    while (i < todo.length) {
-      const e = todo[i++];
+    while (i < entries.length) {
+      const e = entries[i++];
       try {
         const res = await api(IMAGES_PATH, { method: "POST", key, json: requestBody(e, opts, model) });
         writeFileSync(join(opts.out, `${e.id}.${ext}`), decodeImage(await res.json()));
@@ -363,7 +177,7 @@ async function cmdSync(entries, opts, model, key) {
       } catch (err) { failed++; console.error(`  failed ${e.id}: ${err.message}`); }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(opts.concurrency, todo.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency, entries.length) }, worker));
   console.log(`\nDone: ${ok} generated, ${failed} failed. Output in ${opts.out}`);
   if (failed) process.exitCode = 1;
 }
@@ -385,8 +199,8 @@ async function main() {
   const data = loadPromptData(DATA_FILE);
   const model = opts.model || data.meta.model;
 
-  if (opts.command === "status") return cmdStatus(opts, requireKey());
-  if (opts.command === "download") return cmdDownload(opts, requireKey());
+  if (opts.command === "status") return printBatchStatus({ ...opts, key: requireKey() });
+  if (opts.command === "download") return downloadBatches({ ...opts, ext: outputExt(opts), key: requireKey() });
 
   const entries = selectPrompts(data, { only: opts.only, project: opts.project, slot: opts.slot });
   if (!entries.length) { console.error("No prompts matched the filters."); process.exit(1); }
@@ -399,22 +213,17 @@ async function main() {
 
   if (opts.command === "dry-run") return cmdDryRun(entries, opts, model);
 
-  if (opts.command === "submit" && !supportsBatch(model)) {
-    console.error(
-      `${model} is not offered through the Batch API, so there is nothing to submit.\n` +
-        `Run the same selection with \`sync\` instead.`,
-    );
-    process.exit(1);
-  }
+  const todo = notYetGenerated(entries, { ...opts, ext: outputExt(opts) });
+  if (!todo.length) return console.log("Nothing to generate.");
 
   const mode = opts.command === "sync" ? "sync" : "batch";
   console.log(
-    `${entries.length} prompt(s) · model ${model} · ${outputExt(opts)} · out ${opts.out}\n` +
-      `${describeCost(entries, opts, mode, model)}\n`,
+    `${todo.length} prompt(s) · model ${model} · ${outputExt(opts)} · out ${opts.out}\n` +
+      `${describeCost(todo, opts, mode, model)}\n`,
   );
   const key = requireKey();
-  if (opts.command === "sync") return cmdSync(entries, opts, model, key);
-  if (opts.command === "submit") return cmdSubmit(entries, opts, model, key);
+  if (opts.command === "sync") return cmdSync(todo, opts, model, key);
+  if (opts.command === "submit") return cmdSubmit(todo, opts, model, key);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

@@ -92,8 +92,9 @@
     "AI_REASONING_EFFORT": "low",
     // Every image this repo generates is GPT Image 2.6 at quality "low" with
     // background "transparent" (worker/ai/client.ts sends both); flare and
-    // sunburst are one release at one price. 2.6 emits real alpha and is not
-    // offered through the Batch API. See docs/image-pipeline.md.
+    // sunburst are one release at one price. 2.6 emits real alpha. Offline
+    // images go through the Batch API; these cannot, because a person is
+    // waiting. See docs/image-pipeline.md.
     "AI_IMAGE_MODEL": "gpt-image-2.6-flare"
   },
 

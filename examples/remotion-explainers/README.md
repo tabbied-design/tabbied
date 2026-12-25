@@ -170,9 +170,18 @@ several browser tabs at once and in any order:
 
 ## The pictures
 
-`scripts/prompts/<film>.json` holds a film's prompts;
-`npm run images -- <film>` sends them to the OpenAI Images API
-(`OPENAI_API_KEY`) and writes `public/images/<film>/<id>.webp`:
+`scripts/prompts/<film>.json` holds a film's prompts. They go to OpenAI
+(`OPENAI_API_KEY`) through the Batch API, which is half the price and may take
+up to 24 hours, though a small batch usually takes minutes:
+
+```bash
+npm run images -- marmots submit     # send the pictures the film is missing
+npm run images -- marmots status     # until it says completed
+npm run images -- marmots download   # write public/images/marmots/<id>.webp
+```
+
+`sync` in place of the three generates at once, at twice the price; use it only
+when somebody asks for it. Every request carries the same settings:
 
 ```json
 { "model": "gpt-image-2.6-flare", "quality": "low", "background": "transparent" }
@@ -182,11 +191,12 @@ Those are the settings for every picture, and the only ones: GPT Image 2.6
 (`-flare` here; `-sunburst` is the same release and price), `quality: "low"`,
 and a transparent background, which the script sends on every request. The
 pictures already in `public/images` were made with `gpt-image-2.5-flare` and
-are kept; the script skips a picture that exists unless it is given
-`--force`. A 2.6 picture at `low` is 664 image output tokens at 1536x1024 or
-1024x1536 and 824 at 1024x1024 (2.5 billed 158 and 196), about $0.02-0.025
-each, and its subject comes back at alpha 254 rather than 255, which the
-see-through warning below (it counts alpha under 235) does not mind.
+are kept; the script skips a picture that exists, raw or promoted, unless it
+is given `--force`. A 2.6 picture at `low` is 664 image output tokens at
+1536x1024 or 1024x1536 and 824 at 1024x1024 (2.5 billed 158 and 196), about a
+cent each through Batch, and its subject comes back at alpha 254 rather than
+255, which the see-through warning below (it counts alpha under 235) does not
+mind.
 
 They are drawn in black and white on purpose. `src/components/Tinted.tsx` maps
 each pixel's lightness along two or three colors of the scene's palette with
@@ -196,7 +206,7 @@ Letterpress reds). The script refuses a "cut-out" with no transparent pixels,
 warns about one whose subject is see-through (the first marmot pup was 39%
 half-transparent pixels, and the pattern showed through its fur), keeps the
 raw PNGs in `generated/<film>/` (gitignored) so promoting again
-costs nothing, and takes `--only <id>` and `--force` to redo one.
+(`promote`) costs nothing, and takes `--only <id>` and `--force` to redo one.
 
 ## Sound
 
