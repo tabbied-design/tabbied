@@ -41,7 +41,7 @@ printed on it. This is the pipeline below.
        -  scripts/render-pattern.mjs   (headless Chromium, real css-doodle)
        ▼
   generated-images/refs/<id>-ref.png          <- the pattern, exact pixels. Free.
-       -  scripts/generate-mockups.mjs -> POST /v1/images/edits (multipart)
+       -  scripts/generate-mockups.mjs -> /v1/images/edits, through the Batch API
        ▼
   generated-images/mockups/<id>.png           <- the object wearing it
        -  sharp -> WebP q92
@@ -96,10 +96,11 @@ module and nothing mounts.
 
 ## 4. The edit call
 
-`POST https://api.openai.com/v1/images/edits`, **multipart/form-data** (not
-JSON): `model`, `image` (the reference PNG), `prompt`, `size`, `quality`,
-`background` (always `transparent`), `n`. Response carries base64, same as the
-generations endpoint.
+`/v1/images/edits`, as one line of a batch: `model`, `prompt`, `size`,
+`quality`, `background` (always `transparent`), `n`, and the reference PNG
+inline, as `images: [{ image_url: "data:image/png;base64,..." }]`. The
+response carries base64, same as the generations endpoint. `sync` sends the
+same fields as **multipart/form-data**, with the reference as `image`.
 
 **Measured gotchas:**
 
@@ -107,12 +108,10 @@ generations endpoint.
   `400 invalid_input_fidelity_model`. It is a `gpt-image-1` parameter. The
   script leaves it unset and exposes `--fidelity` only for use with older
   models.
-- **This script does not batch.** Images go through the Batch API unless
-  told otherwise, but this call is a multipart upload and a batch takes JSONL
-  request bodies, so mockups run synchronously with small
-  concurrency, at twice the Batch price: ask before running it. (OpenAI's
-  Batch guide lists `/v1/images/edits` as of 2026-12-25; nothing here has
-  tried it.) Five images took well under a minute.
+- **The edits endpoint is batchable**, checked on 2026-12-25: a batch line is
+  JSON, so the reference goes in as a data URL rather than an upload. The
+  Batch guide lists the endpoint but shows no example of the line. An input
+  file may be 200 MB, so `submit` starts a new batch job before that.
 - **Never retry this POST.** It creates paid work; a silent re-send doubles the
   bill. The script reports a failure and carries on with the rest.
 
@@ -160,8 +159,10 @@ So: **choose local, bold designs for tier 2, and use tier 1 for the ramps.**
 ## 6. Promote and serve
 
 ```bash
-node scripts/generate-mockups.mjs --refs-only     # 1. render refs, free, review them
-node scripts/generate-mockups.mjs                 # 2. the paid edit
+node scripts/generate-mockups.mjs refs         # 1. render refs, free, review them
+node scripts/generate-mockups.mjs submit       # 2. the paid edit, as a batch
+node scripts/generate-mockups.mjs status       #    until it says completed
+node scripts/generate-mockups.mjs download
 # 3. review each mockup against its reference before promoting
 #    (sharp -> WebP q92 into public/images/mockups, then:)
 npm run build:images
@@ -183,13 +184,14 @@ existing template imagery is unaffected.
 1. Add an entry to `data/mockup-prompts.json`: an `id`, a `subject` (the scene,
    no style or pattern words), a `size`, and an `pattern` block naming the
    design, palette, seed and `cell`.
-2. `--refs-only` and look at the reference. If the features look small at
+2. Run `refs` and look at the reference. If the features look small at
    this size, raise `cell` and re-render. This step is free.
-3. Run the edit, then compare the mockup against its reference side by side:
+3. `submit`, `status`, `download`, then compare the mockup against its reference side by side:
    check the palette has not drifted, the geometry is recognisably the design,
    and the pattern scale suits the object (not ant-sized, not billboard).
-4. Reroll failures. At `low` quality a 1024x1024 reroll costs about three
-   cents on 2.6 (824 image output tokens plus the reference as image input).
+4. Reroll failures with `submit --only <id> --force`. At `low` quality a
+   1024x1024 reroll costs just under two cents on 2.6 through the Batch API
+   (824 image output tokens plus the reference as image input).
    If a design keeps failing, it is probably a global-progression design;
    move it to tier 1.
 

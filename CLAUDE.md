@@ -110,12 +110,12 @@ means regenerating them. Full reference: "One model, one set of settings" in
 scripts/generate-images.mjs submit`, then `status`, then `download`. `sync`
 is for when the person asks for it. Batch is half the price ($15 per 1M image
 output tokens against $30) and may take up to 24 hours, so a slow batch is
-not a reason to switch. Three callers have no batch path: Studio's runtime,
-where a person is waiting for the picture, and `generate-mockups.mjs` and the
-explainers' script, which send one synchronous request per image; ask before
-running either script. 2.6 launched without Batch (a batch naming it failed
-with `model_not_found` on 2026-11-05, and `submit` refused it); on 2026-12-25
-one completed.
+not a reason to switch. `generate-mockups.mjs` and the explainers' script
+take the same commands (the explainers' after the film's name); the two root
+scripts share `scripts/lib/openai-batch.mjs`. Only Studio's runtime does not
+batch, because a person is waiting for the picture. 2.6 launched without Batch
+(a batch naming it failed with `model_not_found` on 2026-11-05); on
+2026-12-25 both a generation and an edit completed.
 
 Two other things 2.6 changed, measured on 2026-11-05:
 
@@ -1748,11 +1748,11 @@ things that shape follows from:
   direction, on request, never three up front. `gpt-image-2.6-flare` emits real
   alpha, which is why this reaches one vendor and not two
   (`docs/image-pipeline.md`).
-- **One image model everywhere; only the offline pipeline batches it.** The Worker
+- **One image model everywhere; only the offline scripts batch it.** The Worker
   generates on `gpt-image-2.6-flare` (`AI_IMAGE_MODEL`) at `quality: "low"` on
   a transparent background, the same model and settings as the offline
   pipeline, the mockups and the explainers (see "Generated images" near the
-  top). The offline pipeline sends its requests through the Batch API at half
+  top). The offline scripts send their requests through the Batch API at half
   the price; the Worker cannot, because a person is waiting for the picture.
 - The artboard's **photo upload** waits on `/api/uploads`; the **spinner** it
   drew for a synchronous match is now real, because generating is a real call.

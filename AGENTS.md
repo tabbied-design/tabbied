@@ -35,9 +35,8 @@ https://tabbied.com/templates/.
   `node scripts/generate-images.mjs submit`, then `status`, then `download`.
   `sync` is only for when you have been asked for it. A batch may take up to
   24 hours; a slow one is not a reason to switch.
-- `scripts/generate-mockups.mjs` and the script in
-  `examples/remotion-explainers` have no batch mode, so ask before running
-  either.
+- `scripts/generate-mockups.mjs` takes the same commands, and so does the
+  script in `examples/remotion-explainers`, after the film's name.
 
 The full reference is [docs/image-pipeline.md](./docs/image-pipeline.md).
 

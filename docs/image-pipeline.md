@@ -25,18 +25,26 @@ a scene as much as for a cut-out (`cutout` decides promotion, below).
 **Always generate through the Batch API, unless told otherwise**: `submit`,
 `status`, `download`. It bills the same tokens at half the price ($15 per 1M
 image output tokens against $30). `sync` is for when somebody asks for it. A
-batch has a 24-hour window: one-image batches on 2026-12-25 took from about a
-minute to more than nine, so a slow one is not a failed one. Three callers
-have no batch path: Studio's runtime, where a person is waiting for the
-picture, and `scripts/generate-mockups.mjs` and the explainers' script, which
-send one synchronous request per image; ask before running either script.
+batch has a 24-hour window: one-image batches on 2026-12-25 took from 13
+seconds to more than 15 minutes, so a slow one is not a failed one.
+`scripts/generate-mockups.mjs` and the explainers' script take the same
+commands. Only Studio's runtime does not batch, because a person is waiting
+for the picture.
+
+The steps are `scripts/lib/openai-batch.mjs`, shared by the two root scripts
+(the explainers are a standalone project with their own copy). `submit` and
+`sync` skip an image that is already on disk; `submit --force` sends it again
+and the `download` that follows overwrites it. An expired batch still hands
+over the images it finished, and `status` prints why a refused one was
+refused.
 
 2.6 launched without Batch: on 2026-11-05 a batch naming either model failed
-validation with `model_not_found`, and `submit` refused 2.6 because of it. On
-2026-12-25 a `gpt-image-2.6-flare` batch completed, with the transparent
-background and the token count of a synchronous request. The pricing page
-lists the Batch rate for both models; that day the Batch guide still named
-only 2.5, and flare's model page still said "Not supported".
+validation with `model_not_found`. On 2026-12-25 `gpt-image-2.6-flare`
+batches completed for both `/v1/images/generations` and `/v1/images/edits`,
+with the transparent background and the token count of a synchronous request
+(a `gpt-image-2.6-sunburst` one passed validation and was still running). The
+pricing page lists the Batch rate for both models; that day the Batch guide
+still named only 2.5, and flare's model page still said "Not supported".
 
 Two other things changed with 2.6, both measured on 2026-11-05:
 
@@ -179,8 +187,7 @@ git add public/images/sites lib/generated/images.js data/image-prompts.json
 ```
 
 Regenerating one image reuses its slug - edit the prompt's `subject`, then
-`submit --only <id>`, `download --force` (without it an image already on disk
-is kept) and promote `--only <id>`. The
+`submit --only <id> --force`, `download`, and promote `--only <id>`. The
 commit is one WebP plus one manifest line, and
 the manifest hash doubles as the cache-buster (`?v=<hash8>`), so returning
 visitors get the new bytes despite immutable caching.
