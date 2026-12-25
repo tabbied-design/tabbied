@@ -5,10 +5,11 @@
 // Every image is requested from the model the film's JSON names
 // (gpt-image-2.6-flare) on a transparent background (`background:
 // "transparent"`, which it honors with a real alpha channel) at
-// `quality: "low"`. 2.6 is not offered through the Batch API, which this
-// script never used: it sends one request per image. They are drawn in black and white on purpose: the
-// video tints each one with the palette of the scene it sits in (see
-// src/components/Tinted.tsx), so one file serves every palette.
+// `quality: "low"`. This script has no Batch API mode: it sends one
+// synchronous request per image, at twice the Batch price. They are drawn in
+// black and white on purpose: the video tints each one with the palette of the
+// scene it sits in (see src/components/Tinted.tsx), so one file serves every
+// palette.
 //
 // Usage:
 //   OPENAI_API_KEY=sk-... node scripts/generate-images.mjs <film> [--only id,id] [--force]

@@ -8,11 +8,11 @@
  * are resolved per prompt (prompt -> set -> project -> defaults); the CLI flags are
  * overrides, not defaults.
  *
- * GPT Image 2.6 is not offered through the Batch API, so with it `sync` is the command
- * and `submit` refuses (see supportsBatch). For a model Batch does take (~50% cheaper),
- * prompts are chunked into --batch-size jobs and every output file is parsed as a
- * STREAM, never buffered whole: images come back as inline base64 (~3.6 MB each), so a
- * 1000-image batch would build a ~3.6 GB string and blow V8's ~512 MB cap.
+ * Generate through the Batch API (submit, status, download; half the price) unless
+ * told otherwise; `sync` is the exception. Prompts are chunked into --batch-size jobs
+ * and every output file is parsed as a STREAM, never buffered whole: images come back
+ * as inline base64 (~3.6 MB each), so a 1000-image batch would build a ~3.6 GB string
+ * and blow V8's ~512 MB cap.
  *
  * Usage:
  *   OPENAI_API_KEY=sk-... node scripts/generate-images.mjs <command> [options]
@@ -20,10 +20,10 @@
  * Commands:
  *   dry-run    print the rendered prompts, targets and projected cost; no API calls
  *   submit     upload the JSONL batches and create them; prints the ids
- *              (refused for a model the Batch API does not take, such as gpt-image-2.6-*)
  *   status     show batch status (--batch <id>, or every batch last submitted)
  *   download   download completed batches' images into --out
- *   sync       generate immediately, one request per prompt (bounded concurrency)
+ *   sync       generate immediately at twice the price, one request per prompt
+ *              (bounded concurrency); only when asked for
  *
  * Options:
  *   --project <id>       Only this project
@@ -94,19 +94,11 @@ function printHelp() {
   console.log(src.slice(src.indexOf("/**"), src.indexOf("*/") + 2).replace(/^\/\*\*?|\*\/$|^ \* ?/gm, "").trim());
 }
 
-// -- Batch support -----------------------------------------------------------
-// On 2026-11-05 a batch naming gpt-image-2.6-flare or gpt-image-2.6-sunburst failed
-// validation with `model_not_found` ("not supported by the Batch API"), while the same
-// request on gpt-image-2.5-flare ran; the pricing page lists no Batch rate for 2.6.
-// Batch only refuses a model after the file is uploaded and the job created, so this is
-// checked before anything is sent. Narrow it if a later 2.6 joins the Batch API.
-const NO_BATCH_MODELS = /^gpt-image-2\.6(?:-|$)/;
-export const supportsBatch = (model) => !NO_BATCH_MODELS.test(model);
-
 // -- Cost estimation ---------------------------------------------------------
 // Image output tokens per request. gpt-image-2.6-* bills about four times the models
 // before it at `low`, measured on gpt-image-2.6-flare on 2026-11-05; only `low` is
-// measured, the tier everything ships at.
+// measured, the tier everything ships at. A batch bills the same tokens (2026-12-25).
+const GPT_IMAGE_2_6 = /^gpt-image-2\.6(?:-|$)/;
 const COST_TOKENS_2_6 = { "1024x1024/low": 824, "1536x1024/low": 664, "1024x1536/low": 664 };
 // Measured against gpt-image-2 on 2026-07-28. 1024x1536 is assumed equal to
 // 1536x1024 (same pixel count).
@@ -121,7 +113,7 @@ const sizeOf = (e, opts) => opts.size || e.size;
 const qualityOf = (e, opts) => opts.quality || e.quality;
 
 function describeCost(entries, opts, mode, model) {
-  const table = NO_BATCH_MODELS.test(model) ? COST_TOKENS_2_6 : COST_TOKENS;
+  const table = GPT_IMAGE_2_6.test(model) ? COST_TOKENS_2_6 : COST_TOKENS;
   let tokens = 0;
   for (const e of entries) {
     const t = table[`${sizeOf(e, opts)}/${qualityOf(e, opts)}`];
@@ -201,11 +193,9 @@ function decodeImage(respBody) {
 // -- Commands ----------------------------------------------------------------
 function cmdDryRun(entries, opts, model) {
   const ext = outputExt(opts);
-  const batched = supportsBatch(model);
-  const jobs = batched ? `${chunk(entries, opts.batchSize).length} batch job(s)` : "sync only (no Batch API)";
   console.log(
-    `[dry-run] ${entries.length} prompt(s) · model ${model} · ${jobs}\n` +
-      `          ${describeCost(entries, opts, batched ? "batch" : "sync", model)}\n`,
+    `[dry-run] ${entries.length} prompt(s) · model ${model} · ${chunk(entries, opts.batchSize).length} batch job(s)\n` +
+      `          ${describeCost(entries, opts, "batch", model)}\n`,
   );
   for (const e of entries) {
     console.log(
@@ -398,14 +388,6 @@ async function main() {
   }
 
   if (opts.command === "dry-run") return cmdDryRun(entries, opts, model);
-
-  if (opts.command === "submit" && !supportsBatch(model)) {
-    console.error(
-      `${model} is not offered through the Batch API, so there is nothing to submit.\n` +
-        `Run the same selection with \`sync\` instead.`,
-    );
-    process.exit(1);
-  }
 
   const mode = opts.command === "sync" ? "sync" : "batch";
   console.log(

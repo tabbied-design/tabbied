@@ -89,7 +89,7 @@ never gets that exemption.
 first banned character, naming the file, line, column and code point. CI
 runs it before anything else. Run it before committing.
 
-## Generated images - GPT Image 2.6, low, transparent
+## Generated images - GPT Image 2.6, low, transparent, batched
 
 Every image this repo generates, offline or at runtime, is OpenAI's GPT
 Image 2.6 at `quality: "low"` with `background: "transparent"`:
@@ -106,14 +106,22 @@ images already committed, and Studio's pictures already stored, were made on
 means regenerating them. Full reference: "One model, one set of settings" in
 `docs/image-pipeline.md`.
 
-Three things 2.6 changed, measured on 2026-11-05:
+**Always generate through the Batch API unless told otherwise**: `node
+scripts/generate-images.mjs submit`, then `status`, then `download`. `sync`
+is for when the person asks for it. Batch is half the price ($15 per 1M image
+output tokens against $30) and may take up to 24 hours, so a slow batch is
+not a reason to switch. Three callers have no batch path: Studio's runtime,
+where a person is waiting for the picture, and `generate-mockups.mjs` and the
+explainers' script, which send one synchronous request per image; ask before
+running either script. 2.6 launched without Batch (a batch naming it failed
+with `model_not_found` on 2026-11-05, and `submit` refused it); on 2026-12-25
+one completed.
 
-- **No Batch API.** A batch naming either 2.6 model fails validation with
-  `model_not_found`, after its file is uploaded. `generate-images.mjs` checks
-  first (`supportsBatch`): `sync` is the command, `submit` refuses.
+Two other things 2.6 changed, measured on 2026-11-05:
+
 - **About four times the tokens at `low`**: 664 image output tokens at
   1536x1024 or 1024x1536 and 824 at 1024x1024 (158 and 196 before), so about
-  $0.02 a landscape image at the synchronous $30 per 1M.
+  $0.01 a landscape image through Batch and $0.02 synchronously.
 - **A subject comes back at alpha 254, never 255.** The promotion checks look
   for transparent pixels, so none needed changing; a new check that treats
   anything under 255 as see-through would flag every picture.
@@ -228,6 +236,9 @@ Custom Domains took PR previews down, and the next PR's Cloudflare comment
 simply had no Preview URL column. Only `wrangler deploy` applies either
 setting; a PR build's `wrangler versions upload` never does, so a change
 here reaches previews once it is deployed from main.
+
+**Give the person the preview URL once it is available**, for every pull
+request; "Preview URLs" in `AGENTS.md` says where it appears and which one.
 
 **PR previews run on production's bindings.** Workers Builds runs
 `npx wrangler versions upload` for a PR, and a version shares the Worker's
@@ -1737,14 +1748,12 @@ things that shape follows from:
   direction, on request, never three up front. `gpt-image-2.6-flare` emits real
   alpha, which is why this reaches one vendor and not two
   (`docs/image-pipeline.md`).
-- **One image model everywhere, and no Batch API for it.** The Worker
+- **One image model everywhere; only the offline pipeline batches it.** The Worker
   generates on `gpt-image-2.6-flare` (`AI_IMAGE_MODEL`) at `quality: "low"` on
   a transparent background, the same model and settings as the offline
   pipeline, the mockups and the explainers (see "Generated images" near the
-  top). The offline pipeline used to stay on `gpt-image-2` for the Batch
-  API's half-price rate (159 images for ~$0.42); 2.6 is not offered through
-  Batch at all, so it generates with `sync` now and `submit` refuses a 2.6
-  model.
+  top). The offline pipeline sends its requests through the Batch API at half
+  the price; the Worker cannot, because a person is waiting for the picture.
 - The artboard's **photo upload** waits on `/api/uploads`; the **spinner** it
   drew for a synchronous match is now real, because generating is a real call.
 

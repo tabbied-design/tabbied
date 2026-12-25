@@ -107,10 +107,12 @@ generations endpoint.
   `400 invalid_input_fidelity_model`. It is a `gpt-image-1` parameter. The
   script leaves it unset and exposes `--fidelity` only for use with older
   models.
-- **The edits endpoint is not batchable.** The Batch API takes JSONL request
-  bodies and this call is multipart, so mockups run synchronously with small
-  concurrency (and GPT Image 2.6 is not offered through Batch anyway). At
-  mockup volumes that is irrelevant: five images took well under a minute.
+- **This script does not batch.** Images go through the Batch API unless
+  told otherwise, but this call is a multipart upload and a batch takes JSONL
+  request bodies, so mockups run synchronously with small
+  concurrency, at twice the Batch price: ask before running it. (OpenAI's
+  Batch guide lists `/v1/images/edits` as of 2026-12-25; nothing here has
+  tried it.) Five images took well under a minute.
 - **Never retry this POST.** It creates paid work; a silent re-send doubles the
   bill. The script reports a failure and carries on with the rest.
 

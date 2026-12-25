@@ -22,18 +22,28 @@ same price and is equally acceptable. Every request sends both settings
 itself, so neither is a flag to remember, and transparency is requested for
 a scene as much as for a cut-out (`cutout` decides promotion, below).
 
-Three things changed with 2.6, all measured on 2026-11-05:
+**Always generate through the Batch API, unless told otherwise**: `submit`,
+`status`, `download`. It bills the same tokens at half the price ($15 per 1M
+image output tokens against $30). `sync` is for when somebody asks for it. A
+batch has a 24-hour window: one-image batches on 2026-12-25 took from about a
+minute to more than nine, so a slow one is not a failed one. Three callers
+have no batch path: Studio's runtime, where a person is waiting for the
+picture, and `scripts/generate-mockups.mjs` and the explainers' script, which
+send one synchronous request per image; ask before running either script.
 
-- **No Batch API.** A batch naming either 2.6 model fails validation with
-  `model_not_found` ("not supported by the Batch API"), and the pricing page
-  lists no Batch rate for it. A batch is only refused after its file is
-  uploaded, so `generate-images.mjs submit` refuses a 2.6 model up front
-  (`supportsBatch`); generate with `sync`. The streaming batch code stays for
-  a model the Batch API takes.
+2.6 launched without Batch: on 2026-11-05 a batch naming either model failed
+validation with `model_not_found`, and `submit` refused 2.6 because of it. On
+2026-12-25 a `gpt-image-2.6-flare` batch completed, with the transparent
+background and the token count of a synchronous request. The pricing page
+lists the Batch rate for both models; that day the Batch guide still named
+only 2.5, and flare's model page still said "Not supported".
+
+Two other things changed with 2.6, both measured on 2026-11-05:
+
 - **About four times the tokens at `low`.** 664 image output tokens at
   1536x1024 or 1024x1536 and 824 at 1024x1024, where `gpt-image-2` and
-  `gpt-image-2.5-flare` billed 158 and 196. At the synchronous $30 per 1M
-  that is about $0.02 per landscape image, against $0.0024 through Batch
+  `gpt-image-2.5-flare` billed 158 and 196. That is about $0.01 per landscape
+  image through Batch ($0.02 synchronously), against $0.0024 through Batch
   before.
 - **A subject comes back at alpha 254, never 255.** Every check here looks
   for transparent pixels, not for opaque ones, so none needed changing; a
@@ -47,7 +57,7 @@ Studio's pictures stored in R2 on `gpt-image-2.5-flare`.
 ```
   data/image-prompts.json        <- 1. author the PROJECT (palette + style), then its prompts
             -
-            ▼  scripts/generate-images.mjs      (OpenAI Images API, `sync`, gpt-image-2.6-flare,
+            ▼  scripts/generate-images.mjs      (OpenAI Batch API, gpt-image-2.6-flare,
             -                                    quality: low, background: "transparent")
   generated-images/<id>.png      <- 2. candidates, gitignored, local scratch -
             -                         cut-outs arrive with a real alpha channel
@@ -135,8 +145,8 @@ Rules that keep the results usable:
 
 This collection is generated at `quality: "low"` throughout (the
 `meta.defaults`), and so is every image in the repo. On `gpt-image-2.6-flare`
-a 1536x1024 image is 664 output tokens, about **$0.02/image** at the
-synchronous rate (2.6 has no Batch rate). The original 159-image collection,
+a 1536x1024 image is 664 output tokens, about **$0.01/image** through the
+Batch API. The original 159-image collection,
 made on `gpt-image-2` through the Batch API at 158 tokens, cost ~$0.42 and
 generated in about six minutes, with zero failed requests. `low` is visibly
 fine for graphic styles and for photos placed at card size; keep it there
@@ -151,10 +161,13 @@ product), `1024x1024` (square product/detail). Never `auto`.
 # 1. cost + prompt review (no API calls) - read the rendered prompts
 node scripts/generate-images.mjs dry-run --project neve-gelato
 
-# 2. generate. GPT Image 2.6 has no Batch API, so this is `sync` (bounded
-#    concurrency; `submit` refuses a 2.6 model). For a model Batch takes, the
-#    three-step submit / status / download flow still works.
-node scripts/generate-images.mjs sync --project neve-gelato
+# 2. generate through the Batch API. `submit` records the batch ids in
+#    generated-images/last-batch.json, which the other two read; run `status`
+#    until it says completed. (`sync` generates at once, at twice the price:
+#    only when asked for.)
+node scripts/generate-images.mjs submit --project neve-gelato
+node scripts/generate-images.mjs status
+node scripts/generate-images.mjs download
 
 # 3. REVIEW cut-outs over a real pattern at full size (alpha-edge artifacts and
 #    value collapse are invisible at thumbnail size), then promote:
@@ -166,7 +179,8 @@ git add public/images/sites lib/generated/images.js data/image-prompts.json
 ```
 
 Regenerating one image reuses its slug - edit the prompt's `subject`, then
-`sync --only <id> --force` and promote `--only <id>`. The
+`submit --only <id>`, `download --force` (without it an image already on disk
+is kept) and promote `--only <id>`. The
 commit is one WebP plus one manifest line, and
 the manifest hash doubles as the cache-buster (`?v=<hash8>`), so returning
 visitors get the new bytes despite immutable caching.
@@ -253,7 +267,10 @@ paths there. `build-image-manifest.mjs` does not scan `art/`, so these
 never appear to `Figure`.
 
 ```bash
-OPENAI_API_KEY=... node scripts/generate-images.mjs sync --only <ids>
+export OPENAI_API_KEY=...
+node scripts/generate-images.mjs submit --only <ids>
+node scripts/generate-images.mjs status      # until completed
+node scripts/generate-images.mjs download
 node scripts/promote-artwork.mjs --only <ids>
 ```
 
@@ -310,13 +327,12 @@ What was learned making the first 203:
    *asking* for transparency in the prose paints a fake checkerboard into the
    pixels. And it requires `png`/`webp` output, never `jpeg`.
 2. Batch output files embed base64 images and run to gigabytes - the scripts
-   stream them line by line; don't "simplify" that away. (It only matters for a
-   model the Batch API takes; GPT Image 2.6 is generated with `sync`.)
+   stream them line by line; don't "simplify" that away.
 3. Expensive failures happen on the **retrieval** side, after the paid work.
    Keep the retry wrappers on every GET.
 4. A palette-colored backdrop or a baked drop shadow ruins a cut-out (§ above).
 5. Faces are where `low` shows first. Quality still stays `low`: reword or
-   reroll a portrait (a cent or two) rather than raising its quality.
+   reroll a portrait (about a cent) rather than raising its quality.
 6. Two copies of a palette drift - the JSON project palette and the page's
    `TabbiedPattern` palette must stay byte-identical hexes.
 7. Filter by `--project`, not by id-prefix regex.
